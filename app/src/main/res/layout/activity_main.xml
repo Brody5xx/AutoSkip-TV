@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/raiz"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="horizontal"
+    android:padding="40dp">
+
+    <!-- Columna izquierda: estado, contador y botones -->
+    <ScrollView
+        android:id="@+id/columna1"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/app_name"
+                android:textColor="@color/texto"
+                android:textSize="34sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <View
+                    android:id="@+id/punto"
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:background="@drawable/punto" />
+
+                <TextView
+                    android:id="@+id/estado"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:textColor="@color/texto2"
+                    android:textSize="18sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/tarjeta"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="24dp"
+                android:background="@drawable/tarjeta"
+                android:orientation="vertical"
+                android:padding="24dp">
+
+                <TextView
+                    android:id="@+id/contador"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="0"
+                    android:textColor="@color/texto"
+                    android:textSize="64sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="anuncios saltados"
+                    android:textColor="@color/texto2"
+                    android:textSize="18sp" />
+            </LinearLayout>
+
+            <Button android:id="@+id/btnPermiso" style="@style/Boton" android:text="Activar en Accesibilidad" />
+            <Button android:id="@+id/btnEncender" style="@style/Boton" />
+            <Button android:id="@+id/btnDiagnostico" style="@style/Boton" />
+            <Button android:id="@+id/btnReiniciar" style="@style/Boton" android:text="Reiniciar contador" />
+
+            <TextView
+                android:id="@+id/ayuda"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:textColor="@color/texto2"
+                android:textSize="15sp"
+                android:textIsSelectable="true" />
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- Columna derecha: lo que va pasando -->
+    <LinearLayout
+        android:id="@+id/columna2"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_marginStart="32dp"
+        android:layout_weight="1.2"
+        android:background="@drawable/tarjeta"
+        android:orientation="vertical"
+        android:padding="24dp">
+
+        <TextView
+            android:id="@+id/tituloRegistro"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Actividad"
+            android:textColor="@color/texto"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <ScrollView
+            android:id="@+id/scrollRegistro"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_marginTop="12dp"
+            android:focusable="true"
+            android:background="@drawable/boton"
+            android:padding="14dp">
+
+            <TextView
+                android:id="@+id/registro"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:textColor="@color/texto2"
+                android:textSize="14sp" />
+        </ScrollView>
+    </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AutoSkip TV</string>
+    <string name="servicio_nombre">AutoSkip TV</string>
+    <string name="servicio_descripcion">Presiona solo el botón Omitir de los anuncios de YouTube cuando aparece. Solo lee la pantalla de YouTube y no guarda ni envía nada.</string>
+</resources>

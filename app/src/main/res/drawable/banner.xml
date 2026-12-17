@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Imagen que sale en el menú de la TV (320x180) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp" android:height="180dp"
+    android:viewportWidth="320" android:viewportHeight="180">
+    <path android:pathData="M0,0 h320 v180 h-320 Z">
+        <aapt:attr name="android:fillColor" xmlns:aapt="http://schemas.android.com/aapt">
+            <gradient android:type="linear" android:startX="0" android:startY="180" android:endX="320" android:endY="0">
+                <item android:offset="0" android:color="#FF3D57" />
+                <item android:offset="1" android:color="#8A2BE2" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFFFFF" android:pathData="M120,60 L150,90 L120,120 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M150,60 L180,90 L150,120 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M184,60 h8 v60 h-8 Z" />
+</vector>
