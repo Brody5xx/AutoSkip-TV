@@ -8,6 +8,7 @@ import java.util.Locale
 /** Notas para la pantalla de la app: lo que pasó y lo que se vio en YouTube. */
 object Registro {
     @Volatile var servicioActivo = false
+    @Volatile var ultimaRevision = 0L
 
     private val eventos = ArrayDeque<String>()
     private val elementos = LinkedHashMap<String, String>()

@@ -22,6 +22,9 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
  *  2) Tomar una "foto" de la esquina de abajo, leer el texto "Saltar"
  *     y presionarlo (para YouTube de TV, que no deja leer sus botones).
  */
+/** Una línea de texto leída en la foto y dónde está. */
+data class Linea(val text: String, val caja: Rect?)
+
 class SaltadorService : AccessibilityService() {
 
     private val paquetesYoutube = setOf(
@@ -34,8 +37,9 @@ class SaltadorService : AccessibilityService() {
     private val lector by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
     private var ultimoEventoYoutube = 0L
-    private var revisando = false
     private var leyendo = false
+        set(v) { field = v; if (v) inicioLectura = SystemClock.uptimeMillis() }
+    private var inicioLectura = 0L
 
     // Estado del anuncio actual
     private var intentosEsteAnuncio = 0
@@ -45,16 +49,16 @@ class SaltadorService : AccessibilityService() {
     private var ultimaPausa = 0L
     private var ciclo = 0
 
+    // Revisión que nunca se apaga mientras el servicio está encendido.
+    // Cada vez decide cuánto esperar: rápido en anuncios, normal en YouTube, lento fuera de YouTube.
     private val revisionPeriodica = object : Runnable {
         override fun run() {
-            if (SystemClock.uptimeMillis() - ultimoEventoYoutube < 180_000) {
-                revisar()
-                // Más rápido cuando hay un anuncio en pantalla; normal (1 vez por segundo) si no
-                val hayAnuncio = SystemClock.uptimeMillis() - ultimoAnuncioVisto < 20_000
-                manejador.postDelayed(this, if (hayAnuncio) 400L else 1000L)
-            } else {
-                revisando = false
+            val espera = try { revisar() } catch (e: Exception) {
+                Registro.anotarUnaVez(this@SaltadorService, "Error al revisar: ${e.javaClass.simpleName}")
+                1000L
             }
+            manejador.removeCallbacks(this)
+            manejador.postDelayed(this, espera)
         }
     }
 
@@ -62,6 +66,7 @@ class SaltadorService : AccessibilityService() {
         super.onServiceConnected()
         Registro.servicioActivo = true
         Registro.anotar(this, "Servicio encendido (Android ${Build.VERSION.RELEASE})")
+        manejador.post(revisionPeriodica)
     }
 
     override fun onDestroy() {
@@ -73,10 +78,9 @@ class SaltadorService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.packageName?.toString() !in paquetesYoutube) return
-        ultimoEventoYoutube = SystemClock.uptimeMillis()
-        if (!revisando) {
-            revisando = true
+        // Si YouTube avisa algo, revisar enseguida (la revisión normal sigue igual)
+        if (event?.packageName?.toString() in paquetesYoutube && !leyendo) {
+            manejador.removeCallbacks(revisionPeriodica)
             manejador.post(revisionPeriodica)
         }
     }
@@ -89,35 +93,42 @@ class SaltadorService : AccessibilityService() {
         } catch (_: Exception) { false }
     }
 
-    private fun revisar() {
-        if (!Ajustes.encendido(this) || !youtubeEnPantalla()) return
+    /** Revisa la pantalla y devuelve cuántos milisegundos esperar para la próxima vez. */
+    private fun revisar(): Long {
+        val ahora = SystemClock.uptimeMillis()
+        // Seguro: si una foto se quedó trabada más de 4 segundos, seguir adelante
+        if (leyendo && ahora - inicioLectura > 4000) {
+            leyendo = false
+            Registro.anotarUnaVez(this, "Una foto se trabó, siguiendo")
+        }
+        if (!Ajustes.encendido(this)) return 2000L
+        if (!youtubeEnPantalla()) return 2000L
+        Registro.ultimaRevision = System.currentTimeMillis()
+        val hayAnuncio = ahora - ultimoAnuncioVisto < 20_000
+        val siguiente = if (hayAnuncio) 400L else 800L
 
         // Método 1: botones que se pueden leer (YouTube del celular)
         val raiz = rootInActiveWindow
         if (raiz != null) {
             val boton = buscarNodo(raiz, 0)
             if (boton != null && boton.isEnabled) {
-                if (clicNodo(boton)) {
-                    metodoUsado = "botón"
-                    intentosEsteAnuncio = 1
-                    ultimoIntento = SystemClock.uptimeMillis()
-                }
-                return
+                clicNodo(boton)
+                return 1500L
             }
         }
 
         // Método 2: leer la pantalla como una foto (YouTube de TV)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || leyendo) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || leyendo) return siguiente
         ciclo++
-        val ahora = SystemClock.uptimeMillis()
         // Cada ~5 segundos, si no hay anuncio, mirar el centro por si sale "¿Sigues viendo?"
         val buscarPausa = Ajustes.sigueViendo(this) && ciclo % 5 == 0 &&
             ahora - ultimoAnuncioVisto > 20_000 && ahora - ultimaPausa > 30_000
         if (buscarPausa) tomarFoto(0.12f, 0.15f, 0.88f, 0.92f) { lineas, _, _ -> revisarPausa(lineas) }
-        else tomarFoto(0.55f, 0.78f, 1f, 1f) { lineas, x0, y0 -> revisarAnuncio(lineas, x0, y0) }
+        else tomarFoto(0.55f, 0.80f, 1f, 1f) { lineas, x0, y0 -> revisarAnuncio(lineas, x0, y0) }
+        return siguiente
     }
 
-    private fun revisarPausa(lineas: List<com.google.mlkit.vision.text.Text.Line>) {
+    private fun revisarPausa(lineas: List<Linea>) {
         if (!Detector.esPreguntaSigues(lineas.map { it.text })) return
         if (Build.VERSION.SDK_INT < 33) return
         ultimaPausa = SystemClock.uptimeMillis()
@@ -131,7 +142,7 @@ class SaltadorService : AccessibilityService() {
 
     private fun tomarFoto(
         fx0: Float, fy0: Float, fx1: Float, fy1: Float,
-        alLeer: (List<com.google.mlkit.vision.text.Text.Line>, Int, Int) -> Unit
+        alLeer: (List<Linea>, Int, Int) -> Unit
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         leyendo = true
@@ -147,15 +158,22 @@ class SaltadorService : AccessibilityService() {
                         val x1 = (hw.width * fx1).toInt()
                         val y1 = (hw.height * fy1).toInt()
                         val parteHw = Bitmap.createBitmap(hw, x0, y0, x1 - x0, y1 - y0)
-                        val parte = parteHw.copy(Bitmap.Config.ARGB_8888, false)
+                        val copia = parteHw.copy(Bitmap.Config.ARGB_8888, false)
                         parteHw.recycle(); hw.recycle()
+                        // Agrandar la esquina al doble: las letras pequeñas se leen mucho mejor
+                        val escala = if (copia.width < 1400) 2 else 1
+                        val parte = if (escala > 1)
+                            Bitmap.createScaledBitmap(copia, copia.width * escala, copia.height * escala, true)
+                                .also { copia.recycle() }
+                        else copia
                         lector.process(InputImage.fromBitmap(parte, 0))
                             .addOnSuccessListener { res ->
                                 val lineas = res.textBlocks.flatMap { it.lines }
                                 if (Ajustes.diagnostico(this@SaltadorService)) {
                                     lineas.forEach { Registro.verElemento("foto", it.text, false, false) }
                                 }
-                                alLeer(lineas, x0, y0)
+                                alLeer(lineas.map { Linea(it.text, it.boundingBox?.let { b ->
+                                    Rect(b.left / escala, b.top / escala, b.right / escala, b.bottom / escala) }) }, x0, y0)
                             }
                             .addOnCompleteListener { parte.recycle(); leyendo = false }
                     } catch (e: Exception) {
@@ -176,12 +194,12 @@ class SaltadorService : AccessibilityService() {
         }
     }
 
-    private fun revisarAnuncio(lineas: List<com.google.mlkit.vision.text.Text.Line>, x0: Int, y0: Int) {
+    private fun revisarAnuncio(lineas: List<Linea>, x0: Int, y0: Int) {
         var listo: Rect? = null
         var cuenta = false
         for (l in lineas) {
             when (Detector.estadoSaltar(l.text)) {
-                Detector.Estado.LISTO -> l.boundingBox?.let { listo = Rect(it).apply { offset(x0, y0) } }
+                Detector.Estado.LISTO -> l.caja?.let { listo = Rect(it).apply { offset(x0, y0) } }
                 Detector.Estado.CUENTA_REGRESIVA -> cuenta = true
                 Detector.Estado.NADA -> {}
             }
@@ -196,7 +214,8 @@ class SaltadorService : AccessibilityService() {
 
         if (boton == null) {
             // Ya no está el botón: si lo habíamos presionado, se saltó el anuncio
-            if (intentosEsteAnuncio > 0 && !cuentaRegresiva) {
+            // (si ya sale "Saltar en..." del anuncio siguiente, el anterior también se saltó)
+            if (intentosEsteAnuncio > 0) {
                 Ajustes.sumarSalto(this)
                 Ajustes.guardarMetodo(this, metodoUsado)
                 Registro.anotar(this, "Anuncio saltado (método: $metodoUsado)")

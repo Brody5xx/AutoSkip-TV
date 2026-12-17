@@ -79,7 +79,10 @@ class AvanzadoActivity : Activity() {
     private fun mostrarRegistro() {
         val diag = Ajustes.diagnostico(this)
         tituloRegistro.text = if (diag) "Actividad y texto leído" else "Actividad"
-        registro.text = if (diag)
+        val hace = (System.currentTimeMillis() - Registro.ultimaRevision) / 1000
+        val vivo = if (Registro.ultimaRevision == 0L) "Revisión: esperando a que abras YouTube"
+            else "Última revisión de YouTube: hace $hace s"
+        registro.text = vivo + "\n\n" + if (diag)
             Registro.textoEventos() + "\n\n--- Texto leído en YouTube ---\n" + Registro.textoElementos()
         else Registro.textoEventos()
     }
