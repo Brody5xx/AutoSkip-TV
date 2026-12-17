@@ -41,12 +41,15 @@ class SaltadorService : AccessibilityService() {
     private var intentosEsteAnuncio = 0
     private var metodoUsado = ""
     private var ultimoIntento = 0L
+    private var ultimoAnuncioVisto = 0L
 
     private val revisionPeriodica = object : Runnable {
         override fun run() {
             if (SystemClock.uptimeMillis() - ultimoEventoYoutube < 180_000) {
                 revisar()
-                manejador.postDelayed(this, 1000) // una vez por segundo: no gasta casi nada
+                // Más rápido cuando hay un anuncio en pantalla; normal (1 vez por segundo) si no
+                val hayAnuncio = SystemClock.uptimeMillis() - ultimoAnuncioVisto < 20_000
+                manejador.postDelayed(this, if (hayAnuncio) 400L else 1000L)
             } else {
                 revisando = false
             }
@@ -168,6 +171,7 @@ class SaltadorService : AccessibilityService() {
     /** Decide qué hacer según lo que se leyó en la foto. */
     private fun decidir(boton: Rect?, cuentaRegresiva: Boolean) {
         val ahora = SystemClock.uptimeMillis()
+        if (boton != null || cuentaRegresiva) ultimoAnuncioVisto = ahora
 
         if (boton == null) {
             // Ya no está el botón: si lo habíamos presionado, se saltó el anuncio
@@ -183,7 +187,7 @@ class SaltadorService : AccessibilityService() {
         }
 
         // El botón sigue ahí: esperar un poco entre intentos
-        if (ahora - ultimoIntento < 1500) return
+        if (ahora - ultimoIntento < 900) return
         ultimoIntento = ahora
 
         val metodos = ordenMetodos()
@@ -203,8 +207,12 @@ class SaltadorService : AccessibilityService() {
 
     /** Primero el método que funcionó la última vez. */
     private fun ordenMetodos(): List<String> {
-        val todos = mutableListOf("toque")
-        if (Build.VERSION.SDK_INT >= 33) todos.add("OK del control")
+        val todos = mutableListOf<String>()
+        // En TV (sin pantalla táctil) el OK del control va primero: en tu caja es el que funciona
+        val esTv = !packageManager.hasSystemFeature("android.hardware.touchscreen")
+        if (Build.VERSION.SDK_INT >= 33 && esTv) todos.add("OK del control")
+        todos.add("toque")
+        if (Build.VERSION.SDK_INT >= 33 && !esTv) todos.add("OK del control")
         val bueno = Ajustes.metodo(this)
         if (bueno in todos) { todos.remove(bueno); todos.add(0, bueno) }
         return todos
