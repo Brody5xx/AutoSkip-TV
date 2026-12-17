@@ -2,43 +2,61 @@ package com.luisell.autoskiptv
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 
 /**
- * El "robot" de la app: mira la pantalla de YouTube y, cuando aparece
- * el botón Omitir / Skip, lo presiona solo.
+ * El "robot" de la app. Usa dos métodos:
+ *  1) Leer los botones de la pantalla (sirve en YouTube del celular).
+ *  2) Tomar una "foto" de la esquina de abajo, leer el texto "Saltar"
+ *     y presionarlo (para YouTube de TV, que no deja leer sus botones).
  */
 class SaltadorService : AccessibilityService() {
 
-    private var ultimaRevision = 0L
-    private var ultimoSalto = 0L
-    private var ultimoEventoYoutube = 0L
-    private val manejador = Handler(Looper.getMainLooper())
+    private val paquetesYoutube = setOf(
+        "com.google.android.youtube.tv",
+        "com.google.android.youtube",
+        "com.google.android.apps.youtube.kids"
+    )
 
-    // Revisión cada medio segundo mientras YouTube está abierto: así no se escapa
-    // el momento en que el botón "Saltar" se activa (a veces YouTube no avisa)
+    private val manejador = Handler(Looper.getMainLooper())
+    private val lector by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+
+    private var ultimoEventoYoutube = 0L
+    private var revisando = false
+    private var leyendo = false
+
+    // Estado del anuncio actual
+    private var intentosEsteAnuncio = 0
+    private var metodoUsado = ""
+    private var ultimoIntento = 0L
+
     private val revisionPeriodica = object : Runnable {
         override fun run() {
-            if (SystemClock.uptimeMillis() - ultimoEventoYoutube < 120_000) {
-                revisar(forzar = true)
-                manejador.postDelayed(this, 500)
+            if (SystemClock.uptimeMillis() - ultimoEventoYoutube < 180_000) {
+                revisar()
+                manejador.postDelayed(this, 1000) // una vez por segundo: no gasta casi nada
             } else {
                 revisando = false
             }
         }
     }
-    private var revisando = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         Registro.servicioActivo = true
-        Registro.anotar(this, "Servicio encendido")
+        Registro.anotar(this, "Servicio encendido (Android ${Build.VERSION.RELEASE})")
     }
 
     override fun onDestroy() {
@@ -50,114 +68,189 @@ class SaltadorService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!Ajustes.encendido(this)) return
+        if (event?.packageName?.toString() !in paquetesYoutube) return
         ultimoEventoYoutube = SystemClock.uptimeMillis()
         if (!revisando) {
             revisando = true
-            manejador.postDelayed(revisionPeriodica, 500)
+            manejador.post(revisionPeriodica)
         }
-        revisar(forzar = false)
     }
 
-    private fun revisar(forzar: Boolean) {
-        if (!Ajustes.encendido(this)) return
-        val ahora = SystemClock.uptimeMillis()
-        // No revisar más de ~4 veces por segundo: así no gasta batería ni hace lenta la TV
-        if (!forzar && ahora - ultimaRevision < 250) return
-        ultimaRevision = ahora
-        // Después de saltar uno, esperar un poco para no contarlo dos veces
-        if (ahora - ultimoSalto < 1500) return
+    private fun youtubeEnPantalla(): Boolean {
+        val activa = rootInActiveWindow?.packageName?.toString()
+        if (activa != null) return activa in paquetesYoutube
+        return try {
+            windows.any { w -> w.isActive && w.root?.packageName?.toString() in paquetesYoutube }
+        } catch (_: Exception) { false }
+    }
 
-        val raices = mutableListOf<AccessibilityNodeInfo>()
+    private fun revisar() {
+        if (!Ajustes.encendido(this) || !youtubeEnPantalla()) return
+
+        // Método 1: botones que se pueden leer (YouTube del celular)
+        val raiz = rootInActiveWindow
+        if (raiz != null) {
+            val boton = buscarNodo(raiz, 0)
+            if (boton != null && boton.isEnabled) {
+                if (clicNodo(boton)) {
+                    metodoUsado = "botón"
+                    intentosEsteAnuncio = 1
+                    ultimoIntento = SystemClock.uptimeMillis()
+                }
+                return
+            }
+        }
+
+        // Método 2: leer la pantalla como una foto (YouTube de TV)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !leyendo) fotoDeLaEsquina()
+    }
+
+    // ---------- Método 2: foto + lectura de texto ----------
+
+    private fun fotoDeLaEsquina() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        leyendo = true
         try {
-            windows?.forEach { w -> w.root?.let { raices.add(it) } }
-        } catch (_: Exception) {}
-        if (raices.isEmpty()) rootInActiveWindow?.let { raices.add(it) }
+            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(r: ScreenshotResult) {
+                    try {
+                        val hw = Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
+                        r.hardwareBuffer.close()
+                        if (hw == null) { leyendo = false; return }
+                        // Solo la esquina de abajo a la derecha, donde sale "Saltar"
+                        val x0 = (hw.width * 0.55f).toInt()
+                        val y0 = (hw.height * 0.78f).toInt()
+                        val esquinaHw = Bitmap.createBitmap(hw, x0, y0, hw.width - x0, hw.height - y0)
+                        val esquina = esquinaHw.copy(Bitmap.Config.ARGB_8888, false)
+                        esquinaHw.recycle(); hw.recycle()
+                        leerTexto(esquina, x0, y0)
+                    } catch (e: Exception) {
+                        leyendo = false
+                        Registro.anotarUnaVez(this@SaltadorService, "Error con la foto: ${e.javaClass.simpleName}")
+                    }
+                }
 
-        val diagnostico = Ajustes.diagnostico(this)
-        for (raiz in raices) {
-            val boton = buscar(raiz, diagnostico, 0) ?: continue
-            // El botón todavía está en cuenta regresiva (gris): esperar
-            if (!boton.isEnabled) {
-                Registro.anotarUnaVez(this, "Vi el botón \"${textoDe(boton)}\", esperando que se active")
-                return
-            }
-            if (presionar(boton)) {
-                ultimoSalto = ahora
-                val nombre = textoDe(boton)
-                // Comprobar un momento después que el botón de verdad desapareció
-                manejador.postDelayed({ comprobarSalto(nombre) }, 900)
-                return
-            }
+                override fun onFailure(codigo: Int) {
+                    leyendo = false
+                    Registro.anotarUnaVez(this@SaltadorService, "No se pudo tomar la foto (código $codigo)")
+                }
+            })
+        } catch (e: Exception) {
+            leyendo = false
+            Registro.anotarUnaVez(this, "Este equipo no deja tomar fotos de la pantalla")
         }
     }
 
-    /** Solo cuenta el anuncio si el botón ya no está (o sea, sí se saltó). */
-    private fun comprobarSalto(nombre: String) {
-        if (botonEnPantalla()) {
-            Registro.anotarUnaVez(this, "Presioné \"$nombre\" pero el anuncio siguió")
-            ultimoSalto = 0L // intentarlo otra vez
-        } else {
-            Ajustes.sumarSalto(this)
-            Registro.anotar(this, "Anuncio saltado: \"$nombre\"")
+    private fun leerTexto(esquina: Bitmap, x0: Int, y0: Int) {
+        lector.process(InputImage.fromBitmap(esquina, 0))
+            .addOnSuccessListener { resultado ->
+                val lineas = resultado.textBlocks.flatMap { it.lines }
+                if (Ajustes.diagnostico(this)) {
+                    lineas.forEach { Registro.verElemento("foto", it.text, clic = false, foco = false) }
+                }
+                var listo: Rect? = null
+                var cuenta = false
+                for (l in lineas) {
+                    when (Detector.estadoSaltar(l.text)) {
+                        Detector.Estado.LISTO -> l.boundingBox?.let { listo = Rect(it).apply { offset(x0, y0) } }
+                        Detector.Estado.CUENTA_REGRESIVA -> cuenta = true
+                        Detector.Estado.NADA -> {}
+                    }
+                }
+                decidir(listo, cuenta)
+            }
+            .addOnCompleteListener {
+                esquina.recycle()
+                leyendo = false
+            }
+    }
+
+    /** Decide qué hacer según lo que se leyó en la foto. */
+    private fun decidir(boton: Rect?, cuentaRegresiva: Boolean) {
+        val ahora = SystemClock.uptimeMillis()
+
+        if (boton == null) {
+            // Ya no está el botón: si lo habíamos presionado, se saltó el anuncio
+            if (intentosEsteAnuncio > 0 && !cuentaRegresiva) {
+                Ajustes.sumarSalto(this)
+                Ajustes.guardarMetodo(this, metodoUsado)
+                Registro.anotar(this, "Anuncio saltado (método: $metodoUsado)")
+            } else if (cuentaRegresiva) {
+                Registro.anotarUnaVez(this, "Vi \"Saltar en...\", esperando")
+            }
+            intentosEsteAnuncio = 0
+            return
+        }
+
+        // El botón sigue ahí: esperar un poco entre intentos
+        if (ahora - ultimoIntento < 1500) return
+        ultimoIntento = ahora
+
+        val metodos = ordenMetodos()
+        if (intentosEsteAnuncio >= metodos.size) {
+            Registro.anotarUnaVez(this, "Vi \"Saltar\" pero no lo pude presionar")
+            return
+        }
+        val metodo = metodos[intentosEsteAnuncio]
+        intentosEsteAnuncio++
+        metodoUsado = metodo
+        Registro.anotar(this, "Vi \"Saltar\", probando: $metodo")
+        when (metodo) {
+            "toque" -> tocar(boton)
+            "OK del control" -> if (Build.VERSION.SDK_INT >= 33) performGlobalAction(GLOBAL_ACTION_DPAD_CENTER)
         }
     }
 
-    private fun botonEnPantalla(): Boolean {
-        val raices = mutableListOf<AccessibilityNodeInfo>()
-        try { windows?.forEach { w -> w.root?.let { raices.add(it) } } } catch (_: Exception) {}
-        if (raices.isEmpty()) rootInActiveWindow?.let { raices.add(it) }
-        return raices.any { buscar(it, false, 0) != null }
+    /** Primero el método que funcionó la última vez. */
+    private fun ordenMetodos(): List<String> {
+        val todos = mutableListOf("toque")
+        if (Build.VERSION.SDK_INT >= 33) todos.add("OK del control")
+        val bueno = Ajustes.metodo(this)
+        if (bueno in todos) { todos.remove(bueno); todos.add(0, bueno) }
+        return todos
     }
 
-    /** Recorre todo lo que hay en pantalla buscando el botón de omitir. */
-    private fun buscar(nodo: AccessibilityNodeInfo, diagnostico: Boolean, nivel: Int): AccessibilityNodeInfo? {
+    private fun tocar(r: Rect) {
+        val camino = Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
+        val gesto = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(camino, 0, 60))
+            .build()
+        dispatchGesture(gesto, null, null)
+    }
+
+    // ---------- Método 1: botones que se pueden leer ----------
+
+    private fun buscarNodo(nodo: AccessibilityNodeInfo, nivel: Int): AccessibilityNodeInfo? {
         if (nivel > 40) return null
         val texto = textoDe(nodo)
         val id = nodo.viewIdResourceName ?: ""
-
-        if (diagnostico && (texto.isNotBlank() || id.isNotBlank())) {
+        if (Ajustes.diagnostico(this) && (texto.isNotBlank() || id.isNotBlank())) {
             Registro.verElemento(id, texto, nodo.isClickable, nodo.isFocusable)
         }
         if (Detector.esBotonOmitir(texto, id) && nodo.isVisibleToUser) return nodo
-
         for (i in 0 until nodo.childCount) {
             val hijo = nodo.getChild(i) ?: continue
-            val encontrado = buscar(hijo, diagnostico, nivel + 1)
-            if (encontrado != null) return encontrado
+            buscarNodo(hijo, nivel + 1)?.let { return it }
         }
         return null
     }
 
     private fun textoDe(n: AccessibilityNodeInfo): String {
         val t = n.text?.toString() ?: ""
-        val d = n.contentDescription?.toString() ?: ""
-        return if (t.isNotBlank()) t else d
+        return if (t.isNotBlank()) t else n.contentDescription?.toString() ?: ""
     }
 
-    /** Intenta presionar el botón de 3 maneras distintas. */
-    private fun presionar(boton: AccessibilityNodeInfo): Boolean {
-        // 1) Hacer clic en el botón o en el primer "padre" que se pueda presionar
+    private fun clicNodo(boton: AccessibilityNodeInfo): Boolean {
         var n: AccessibilityNodeInfo? = boton
         var pasos = 0
         while (n != null && pasos < 6) {
-            if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                Ajustes.sumarSalto(this)
+                Registro.anotar(this, "Anuncio saltado: \"${textoDe(boton)}\"")
+                return true
+            }
             n = n.parent
             pasos++
-        }
-        // 2) Seleccionarlo con el "foco" (como el control remoto) y hacer clic
-        if (boton.performAction(AccessibilityNodeInfo.ACTION_FOCUS) &&
-            boton.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-        // 3) Tocar en el centro del botón (en TV puede que no funcione)
-        val r = Rect()
-        boton.getBoundsInScreen(r)
-        if (r.width() > 0 && r.height() > 0) {
-            val camino = Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
-            val gesto = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(camino, 0, 60))
-                .build()
-            dispatchGesture(gesto, null, null)
-            Registro.anotarUnaVez(this, "Encontré el botón pero no lo pude presionar")
         }
         return false
     }

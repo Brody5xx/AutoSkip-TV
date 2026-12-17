@@ -147,7 +147,8 @@ class MainActivity : Activity() {
         btnDiagnostico.text = if (diag) "Diagnóstico: encendido" else "Diagnóstico: apagado"
 
         ayuda.text = if (permitido) {
-            "Abre YouTube y pon un video. Cuando salga el botón Omitir, la app lo presiona sola. " +
+            "Android ${android.os.Build.VERSION.RELEASE}. " +
+                "Abre YouTube y pon un video. Cuando salga el botón Saltar, la app lo presiona sola. " +
                 "Si no salta, enciende el Diagnóstico, espera un anuncio en YouTube y vuelve aquí " +
                 "para ver qué botones encontró."
         } else {
@@ -162,7 +163,9 @@ class MainActivity : Activity() {
         }
 
         tituloRegistro.text = if (diag) "Lo que se ve en YouTube" else "Actividad"
-        registro.text = if (diag) Registro.textoElementos() else Registro.textoEventos()
+        registro.text = if (diag)
+            Registro.textoEventos() + "\n\n--- Texto leído en YouTube ---\n" + Registro.textoElementos()
+        else Registro.textoEventos()
 
         val real = Ajustes.saltos(this)
         if (real != contadorMostrado) animarContador(contadorMostrado, real)

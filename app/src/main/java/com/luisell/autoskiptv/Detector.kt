@@ -39,4 +39,24 @@ object Detector {
             if (a.length <= 3) palabras.contains(a) else t.contains(a)
         }
     }
+
+    enum class Estado { LISTO, CUENTA_REGRESIVA, NADA }
+
+    // Palabras de "en X segundos": "Saltar en 5", "Skip in 5", "Pular em 5"
+    private val palabrasEspera = setOf("en", "in", "em", "dans", "za", "через", "sau", "dalam")
+
+    /** Para el texto leído en la foto: ¿el botón "Saltar" ya se puede presionar? */
+    fun estadoSaltar(texto: String): Estado {
+        val t = texto.lowercase(Locale.ROOT)
+            .replace(Regex("[0-9▶|►⏭›»>:+()\\[\\]]"), " ")
+            .replace(Regex("\\s+"), " ").trim()
+        if (t.isEmpty() || t.length > 30) return Estado.NADA
+        val palabras = t.split(" ")
+        val tieneSaltar = palabrasOmitir.any { o -> palabras.contains(o) || (o.length > 3 && t.startsWith(o)) }
+        if (!tieneSaltar) return Estado.NADA
+        if (palabras.any { it in palabrasEspera }) return Estado.CUENTA_REGRESIVA
+        // Solo "Saltar" o "Saltar anuncio(s)": nada más (para no confundir con otros textos)
+        val resto = palabras.filter { p -> palabrasOmitir.none { it == p } && palabrasAnuncio.none { it == p } }
+        return if (resto.isEmpty()) Estado.LISTO else Estado.NADA
+    }
 }

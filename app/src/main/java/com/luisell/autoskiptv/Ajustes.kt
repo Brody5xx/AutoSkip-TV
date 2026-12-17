@@ -15,4 +15,7 @@ object Ajustes {
     fun saltos(c: Context) = p(c).getInt("saltos", 0)
     fun sumarSalto(c: Context) = p(c).edit().putInt("saltos", saltos(c) + 1).apply()
     fun reiniciar(c: Context) = p(c).edit().putInt("saltos", 0).apply()
+
+    fun metodo(c: Context) = p(c).getString("metodo", "") ?: ""
+    fun guardarMetodo(c: Context, m: String) = p(c).edit().putString("metodo", m).apply()
 }

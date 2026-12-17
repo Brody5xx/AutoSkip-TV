@@ -15,7 +15,9 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = buildNumber
-        versionName = "0.1 (build $buildNumber)"
+        versionName = "0.2 (build $buildNumber)"
+        // Solo procesadores de TV y celulares reales (muchas TV usan 32 bits): la app pesa menos
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     // Firma fija: cada APK nuevo se instala ENCIMA del anterior
@@ -48,5 +50,6 @@ android {
 }
 
 dependencies {
-    // Sin librerías extra: la app es pequeña y rápida
+    // Lectura de texto dentro del equipo (Google ML Kit, gratis, sin internet)
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }
