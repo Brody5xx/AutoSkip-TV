@@ -4,6 +4,8 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -16,6 +18,22 @@ class SaltadorService : AccessibilityService() {
 
     private var ultimaRevision = 0L
     private var ultimoSalto = 0L
+    private var ultimoEventoYoutube = 0L
+    private val manejador = Handler(Looper.getMainLooper())
+
+    // Revisión cada medio segundo mientras YouTube está abierto: así no se escapa
+    // el momento en que el botón "Saltar" se activa (a veces YouTube no avisa)
+    private val revisionPeriodica = object : Runnable {
+        override fun run() {
+            if (SystemClock.uptimeMillis() - ultimoEventoYoutube < 120_000) {
+                revisar(forzar = true)
+                manejador.postDelayed(this, 500)
+            } else {
+                revisando = false
+            }
+        }
+    }
+    private var revisando = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -24,6 +42,7 @@ class SaltadorService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        manejador.removeCallbacksAndMessages(null)
         Registro.servicioActivo = false
         super.onDestroy()
     }
@@ -32,9 +51,19 @@ class SaltadorService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!Ajustes.encendido(this)) return
+        ultimoEventoYoutube = SystemClock.uptimeMillis()
+        if (!revisando) {
+            revisando = true
+            manejador.postDelayed(revisionPeriodica, 500)
+        }
+        revisar(forzar = false)
+    }
+
+    private fun revisar(forzar: Boolean) {
+        if (!Ajustes.encendido(this)) return
         val ahora = SystemClock.uptimeMillis()
         // No revisar más de ~4 veces por segundo: así no gasta batería ni hace lenta la TV
-        if (ahora - ultimaRevision < 250) return
+        if (!forzar && ahora - ultimaRevision < 250) return
         ultimaRevision = ahora
         // Después de saltar uno, esperar un poco para no contarlo dos veces
         if (ahora - ultimoSalto < 1500) return
@@ -48,13 +77,37 @@ class SaltadorService : AccessibilityService() {
         val diagnostico = Ajustes.diagnostico(this)
         for (raiz in raices) {
             val boton = buscar(raiz, diagnostico, 0) ?: continue
+            // El botón todavía está en cuenta regresiva (gris): esperar
+            if (!boton.isEnabled) {
+                Registro.anotarUnaVez(this, "Vi el botón \"${textoDe(boton)}\", esperando que se active")
+                return
+            }
             if (presionar(boton)) {
                 ultimoSalto = ahora
-                Ajustes.sumarSalto(this)
-                Registro.anotar(this, "Anuncio saltado: \"${textoDe(boton)}\"")
+                val nombre = textoDe(boton)
+                // Comprobar un momento después que el botón de verdad desapareció
+                manejador.postDelayed({ comprobarSalto(nombre) }, 900)
                 return
             }
         }
+    }
+
+    /** Solo cuenta el anuncio si el botón ya no está (o sea, sí se saltó). */
+    private fun comprobarSalto(nombre: String) {
+        if (botonEnPantalla()) {
+            Registro.anotarUnaVez(this, "Presioné \"$nombre\" pero el anuncio siguió")
+            ultimoSalto = 0L // intentarlo otra vez
+        } else {
+            Ajustes.sumarSalto(this)
+            Registro.anotar(this, "Anuncio saltado: \"$nombre\"")
+        }
+    }
+
+    private fun botonEnPantalla(): Boolean {
+        val raices = mutableListOf<AccessibilityNodeInfo>()
+        try { windows?.forEach { w -> w.root?.let { raices.add(it) } } } catch (_: Exception) {}
+        if (raices.isEmpty()) rootInActiveWindow?.let { raices.add(it) }
+        return raices.any { buscar(it, false, 0) != null }
     }
 
     /** Recorre todo lo que hay en pantalla buscando el botón de omitir. */
@@ -103,7 +156,8 @@ class SaltadorService : AccessibilityService() {
             val gesto = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(camino, 0, 60))
                 .build()
-            return dispatchGesture(gesto, null, null)
+            dispatchGesture(gesto, null, null)
+            Registro.anotarUnaVez(this, "Encontré el botón pero no lo pude presionar")
         }
         return false
     }

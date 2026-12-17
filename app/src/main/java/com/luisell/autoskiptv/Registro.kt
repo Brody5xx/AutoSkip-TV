@@ -14,8 +14,18 @@ object Registro {
     private val hora = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     @Synchronized fun anotar(c: Context, texto: String) {
+        if (!texto.startsWith("Vi el botón") && !texto.startsWith("Encontré")) ultimoUnico = ""
         eventos.addFirst("${hora.format(Date())}  $texto")
         while (eventos.size > 30) eventos.removeLast()
+    }
+
+    private var ultimoUnico = ""
+
+    /** Anota algo solo si no es igual a lo último anotado (para no llenar la lista). */
+    @Synchronized fun anotarUnaVez(c: Context, texto: String) {
+        if (texto == ultimoUnico) return
+        ultimoUnico = texto
+        anotar(c, texto)
     }
 
     /** Modo diagnóstico: guarda los textos y nombres de botones que se ven en YouTube. */

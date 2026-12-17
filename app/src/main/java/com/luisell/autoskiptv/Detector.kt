@@ -25,7 +25,10 @@ object Detector {
         // Nombre interno del botón en YouTube (si la app lo muestra)
         if (idMin.contains("skip_ad") || idMin.contains("skip_button") || idMin.contains("ad_skip")) return true
 
-        val t = texto.lowercase(Locale.ROOT).trim()
+        // Quitar la cuenta regresiva y símbolos: "Saltar 5", "Skip ▶|" -> "saltar", "skip"
+        val t = texto.lowercase(Locale.ROOT)
+            .replace(Regex("[0-9▶|►⏭›»>:()\\[\\]]"), " ")
+            .replace(Regex("\\s+"), " ").trim()
         if (t.isEmpty() || t.length > 40) return false
         val tieneOmitir = palabrasOmitir.any { t.contains(it) }
         if (!tieneOmitir) return false
