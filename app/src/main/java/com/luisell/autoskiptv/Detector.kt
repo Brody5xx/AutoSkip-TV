@@ -59,4 +59,20 @@ object Detector {
         val resto = palabras.filter { p -> palabrasOmitir.none { it == p } && palabrasAnuncio.none { it == p } }
         return if (resto.isEmpty()) Estado.LISTO else Estado.NADA
     }
+
+    // Mensaje de YouTube cuando pausa el video por no usar el control
+    private val frasesPausa = listOf(
+        "seguir viendo", "sigues viendo", "seguir mirando", "sigues mirando", "continuar viendo",
+        "continue watching", "still watching", "keep watching",
+        "continuar assistindo", "continuer à regarder", "weiter ansehen", "continuare a guardare"
+    )
+    private val respuestasSi = setOf("sí", "si", "yes", "sim", "oui", "ja", "sì")
+
+    /** ¿Está en pantalla el mensaje "¿Sigues viendo?" con su botón "Sí"? */
+    fun esPreguntaSigues(lineas: List<String>): Boolean {
+        val todo = lineas.joinToString(" ").lowercase(Locale.getDefault())
+        val pregunta = frasesPausa.any { todo.contains(it) }
+        val boton = lineas.any { it.trim().lowercase(Locale.getDefault()).trimEnd('.', '!') in respuestasSi }
+        return pregunta && boton
+    }
 }

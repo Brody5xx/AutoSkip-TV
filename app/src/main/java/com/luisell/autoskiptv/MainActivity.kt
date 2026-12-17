@@ -5,16 +5,16 @@ import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
-import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.Button
-import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 
 class MainActivity : Activity() {
@@ -22,16 +22,23 @@ class MainActivity : Activity() {
     private val manejador = Handler(Looper.getMainLooper())
     private var contadorMostrado = 0
     private var pulso: ObjectAnimator? = null
+    private val ondas = mutableListOf<ValueAnimator>()
 
     private lateinit var estado: TextView
     private lateinit var punto: View
     private lateinit var contador: TextView
-    private lateinit var registro: TextView
-    private lateinit var tituloRegistro: TextView
-    private lateinit var ayuda: TextView
+    private lateinit var pausas: TextView
     private lateinit var btnPermiso: Button
     private lateinit var btnEncender: Button
-    private lateinit var btnDiagnostico: Button
+    private lateinit var pillAviso: TextView
+    private lateinit var pillSigue: TextView
+    private lateinit var pillActualizar: TextView
+    private lateinit var subActualizar: TextView
+    private lateinit var tituloActualizar: TextView
+    private lateinit var progreso: ProgressBar
+
+    private var buildNuevo: Long? = null
+    private var descargando = false
 
     private val refrescar = object : Runnable {
         override fun run() {
@@ -43,82 +50,90 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-
-        // En celular vertical: una columna debajo de la otra
-        if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) {
-            val raiz = findViewById<LinearLayout>(R.id.raiz)
-            raiz.orientation = LinearLayout.VERTICAL
-            raiz.setPadding(36, 48, 36, 36)
-            findViewById<View>(R.id.columna1).layoutParams =
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.3f)
-            findViewById<View>(R.id.columna2).layoutParams =
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = 36 }
-        }
+        Ui.ajustarVertical(this)
 
         estado = findViewById(R.id.estado)
         punto = findViewById(R.id.punto)
         contador = findViewById(R.id.contador)
-        registro = findViewById(R.id.registro)
-        tituloRegistro = findViewById(R.id.tituloRegistro)
-        ayuda = findViewById(R.id.ayuda)
+        pausas = findViewById(R.id.pausas)
         btnPermiso = findViewById(R.id.btnPermiso)
         btnEncender = findViewById(R.id.btnEncender)
-        btnDiagnostico = findViewById(R.id.btnDiagnostico)
+        pillAviso = findViewById(R.id.pillAviso)
+        pillSigue = findViewById(R.id.pillSigue)
+        pillActualizar = findViewById(R.id.pillActualizar)
+        subActualizar = findViewById(R.id.subActualizar)
+        tituloActualizar = findViewById(R.id.tituloActualizar)
+        progreso = findViewById(R.id.progreso)
+
+        findViewById<TextView>(R.id.version).text =
+            "Versión " + packageManager.getPackageInfo(packageName, 0).versionName
 
         btnPermiso.setOnClickListener { abrirAccesibilidad() }
         btnEncender.setOnClickListener {
             Ajustes.ponerEncendido(this, !Ajustes.encendido(this))
             actualizar()
         }
-        btnDiagnostico.setOnClickListener {
-            val nuevo = !Ajustes.diagnostico(this)
-            Ajustes.ponerDiagnostico(this, nuevo)
-            if (nuevo) Registro.borrarElementos()
-            actualizar()
+        findViewById<View>(R.id.optAviso).setOnClickListener {
+            Ajustes.ponerAviso(this, !Ajustes.aviso(this))
+            Ui.pastilla(pillAviso, Ajustes.aviso(this))
         }
-        findViewById<Button>(R.id.btnReiniciar).setOnClickListener {
-            Ajustes.reiniciar(this)
-            contadorMostrado = 0
-            contador.text = "0"
+        findViewById<View>(R.id.optSigue).setOnClickListener {
+            Ajustes.ponerSigueViendo(this, !Ajustes.sigueViendo(this))
+            Ui.pastilla(pillSigue, Ajustes.sigueViendo(this))
         }
-
-        // Animación al seleccionar un botón con el control remoto: crece un poco
-        listOf<View>(btnPermiso, btnEncender, btnDiagnostico, findViewById(R.id.btnReiniciar),
-            findViewById(R.id.scrollRegistro)).forEach { v ->
-            v.setOnFocusChangeListener { vista, foco ->
-                val escala = if (foco) 1.04f else 1f
-                vista.animate().scaleX(escala).scaleY(escala).setDuration(180)
-                    .setInterpolator(OvershootInterpolator(2f)).start()
-            }
+        findViewById<View>(R.id.optActualizar).setOnClickListener { tocarActualizar() }
+        findViewById<View>(R.id.optAvanzado).setOnClickListener {
+            startActivity(Intent(this, AvanzadoActivity::class.java))
         }
 
-        // Entrada animada
-        listOf<View>(findViewById(R.id.columna1), findViewById(R.id.columna2)).forEachIndexed { i, v ->
-            v.alpha = 0f
-            v.translationY = 60f
-            v.animate().alpha(1f).translationY(0f).setStartDelay(120L * i)
-                .setDuration(500).setInterpolator(DecelerateInterpolator()).start()
-        }
+        Ui.animarFoco(btnPermiso, btnEncender, findViewById(R.id.optAviso), findViewById(R.id.optSigue),
+            findViewById(R.id.optActualizar), findViewById(R.id.optAvanzado))
+        Ui.entrada(findViewById(R.id.columna1), findViewById(R.id.columna2))
+        Ui.pastilla(pillAviso, Ajustes.aviso(this), animar = false)
+        Ui.pastilla(pillSigue, Ajustes.sigueViendo(this), animar = false)
 
+        // Punto que late cuando está vigilando
         pulso = ObjectAnimator.ofFloat(punto, View.ALPHA, 1f, 0.3f).apply {
             duration = 900
             repeatMode = ValueAnimator.REVERSE
             repeatCount = ValueAnimator.INFINITE
         }
+        prepararOndas()
 
         contadorMostrado = Ajustes.saltos(this)
         contador.text = contadorMostrado.toString()
-        btnPermiso.requestFocus()
+        buscarActualizacion()
     }
 
     override fun onResume() {
         super.onResume()
         manejador.post(refrescar)
+        if (!servicioPermitido()) btnPermiso.requestFocus() else btnEncender.requestFocus()
     }
 
     override fun onPause() {
         manejador.removeCallbacks(refrescar)
         super.onPause()
+    }
+
+    /** Dos anillos que salen como ondas de radar detrás del contador. */
+    private fun prepararOndas() {
+        listOf(R.id.anillo1, R.id.anillo2).forEachIndexed { i, id ->
+            val v = findViewById<View>(id)
+            ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 2600
+                startDelay = 1300L * i
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = LinearInterpolator()
+                addUpdateListener {
+                    val f = it.animatedValue as Float
+                    v.scaleX = 0.4f + f * 0.9f
+                    v.scaleY = 0.4f + f * 0.9f
+                    v.alpha = 1f - f
+                }
+                ondas.add(this)
+            }
+        }
     }
 
     private fun servicioPermitido(): Boolean {
@@ -130,42 +145,34 @@ class MainActivity : Activity() {
     private fun actualizar() {
         val permitido = servicioPermitido()
         val encendido = Ajustes.encendido(this)
-        val diag = Ajustes.diagnostico(this)
+        val vigilando = permitido && encendido
 
-        val (texto, color) = when {
-            !permitido -> "Falta activarlo en Accesibilidad" to 0xFFFFB020.toInt()
-            !encendido -> "Pausado" to 0xFF9AA0B4.toInt()
-            else -> "Vigilando YouTube" to getColor(R.color.verde)
+        estado.text = when {
+            !permitido -> "Falta activarlo en Accesibilidad"
+            !encendido -> "En pausa"
+            else -> "Vigilando YouTube"
         }
-        estado.text = texto
-        punto.background.setTint(color)
-        if (permitido && encendido) { if (pulso?.isRunning != true) pulso?.start() }
-        else { pulso?.cancel(); punto.alpha = 1f }
+        punto.background.setTint(
+            when {
+                !permitido -> 0xFFFFB020.toInt()
+                !encendido -> 0xFF9AA0B4.toInt()
+                else -> getColor(R.color.verde)
+            }
+        )
+        if (vigilando) {
+            if (pulso?.isRunning != true) pulso?.start()
+            ondas.forEach { if (!it.isStarted) it.start() }
+        } else {
+            pulso?.cancel(); punto.alpha = 1f
+            ondas.forEach { it.cancel() }
+            listOf(R.id.anillo1, R.id.anillo2).forEach { findViewById<View>(it).alpha = 0f }
+        }
 
         btnPermiso.visibility = if (permitido) View.GONE else View.VISIBLE
         btnEncender.text = if (encendido) "Pausar" else "Encender"
-        btnDiagnostico.text = if (diag) "Diagnóstico: encendido" else "Diagnóstico: apagado"
 
-        ayuda.text = if (permitido) {
-            "Android ${android.os.Build.VERSION.RELEASE}. " +
-                "Abre YouTube y pon un video. Cuando salga el botón Saltar, la app lo presiona sola. " +
-                "Si no salta, enciende el Diagnóstico, espera un anuncio en YouTube y vuelve aquí " +
-                "para ver qué botones encontró."
-        } else {
-            "1. Presiona \"Activar en Accesibilidad\".\n" +
-                "2. Busca AutoSkip TV en la lista y enciéndelo.\n" +
-                "3. Vuelve a esta app.\n\n" +
-                "Si AutoSkip TV no aparece en la lista o no te deja encenderlo, se puede activar " +
-                "desde la laptop con ADB:\n" +
-                "adb shell settings put secure enabled_accessibility_services " +
-                "com.luisell.autoskiptv/com.luisell.autoskiptv.SaltadorService\n" +
-                "adb shell settings put secure accessibility_enabled 1"
-        }
-
-        tituloRegistro.text = if (diag) "Lo que se ve en YouTube" else "Actividad"
-        registro.text = if (diag)
-            Registro.textoEventos() + "\n\n--- Texto leído en YouTube ---\n" + Registro.textoElementos()
-        else Registro.textoEventos()
+        val p = Ajustes.pausasRespondidas(this)
+        pausas.text = if (p > 0) "y $p veces seguí el video por ti" else ""
 
         val real = Ajustes.saltos(this)
         if (real != contadorMostrado) animarContador(contadorMostrado, real)
@@ -174,28 +181,74 @@ class MainActivity : Activity() {
     private fun animarContador(desde: Int, hasta: Int) {
         contadorMostrado = hasta
         ValueAnimator.ofInt(desde, hasta).apply {
-            duration = 600
+            duration = 700
             interpolator = DecelerateInterpolator()
             addUpdateListener { contador.text = (it.animatedValue as Int).toString() }
             start()
         }
-        contador.animate().scaleX(1.2f).scaleY(1.2f).setDuration(150).withEndAction {
-            contador.animate().scaleX(1f).scaleY(1f).setDuration(300)
+        contador.animate().scaleX(1.25f).scaleY(1.25f).setDuration(160).withEndAction {
+            contador.animate().scaleX(1f).scaleY(1f).setDuration(320)
                 .setInterpolator(OvershootInterpolator(3f)).start()
         }.start()
     }
 
-    private fun abrirAccesibilidad() {
-        val intentos = listOf(
-            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
-            Intent(Settings.ACTION_SETTINGS)
-        )
-        for (i in intentos) {
-            try {
-                startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                return
-            } catch (_: Exception) {}
+    // ---------- Actualizaciones ----------
+
+    private fun buscarActualizacion() {
+        tituloActualizar.text = "Buscar actualización"
+        subActualizar.text = "Revisando..."
+        pillActualizar.visibility = View.GONE
+        Actualizador.buscar { remoto ->
+            val actual = Actualizador.buildActual(this)
+            when {
+                remoto == null -> subActualizar.text = "Sin conexión. Toca para intentar otra vez."
+                remoto > actual -> {
+                    buildNuevo = remoto
+                    tituloActualizar.text = "Hay una versión nueva"
+                    subActualizar.text = "Build $remoto lista. Toca para instalarla."
+                    pillActualizar.visibility = View.VISIBLE
+                    pillActualizar.text = "Nueva"
+                    pillActualizar.setBackgroundResource(R.drawable.pastilla_si)
+                    pillActualizar.animate().scaleX(1.15f).scaleY(1.15f).setDuration(400).withEndAction {
+                        pillActualizar.animate().scaleX(1f).scaleY(1f).setDuration(400).start()
+                    }.start()
+                }
+                else -> {
+                    buildNuevo = null
+                    subActualizar.text = "Tienes la última versión (build $actual)"
+                }
+            }
         }
-        Registro.anotar(this, "No se pudo abrir Ajustes. Usa el método de ADB.")
+    }
+
+    private fun tocarActualizar() {
+        if (descargando) return
+        if (buildNuevo == null) { buscarActualizacion(); return }
+        descargando = true
+        progreso.visibility = View.VISIBLE
+        progreso.progress = 0
+        subActualizar.text = "Descargando..."
+        Actualizador.instalar(this,
+            progreso = { pct ->
+                progreso.progress = pct
+                subActualizar.text = "Descargando... $pct%"
+                if (pct >= 100) {
+                    subActualizar.text = "Abriendo el instalador..."
+                    descargando = false
+                }
+            },
+            error = { msg ->
+                descargando = false
+                progreso.visibility = View.GONE
+                subActualizar.text = msg
+            })
+    }
+
+    private fun abrirAccesibilidad() {
+        try {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            startActivity(Intent(this, AvanzadoActivity::class.java))
+        }
     }
 }

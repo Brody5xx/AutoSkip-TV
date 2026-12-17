@@ -42,6 +42,8 @@ class SaltadorService : AccessibilityService() {
     private var metodoUsado = ""
     private var ultimoIntento = 0L
     private var ultimoAnuncioVisto = 0L
+    private var ultimaPausa = 0L
+    private var ciclo = 0
 
     private val revisionPeriodica = object : Runnable {
         override fun run() {
@@ -105,12 +107,32 @@ class SaltadorService : AccessibilityService() {
         }
 
         // Método 2: leer la pantalla como una foto (YouTube de TV)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !leyendo) fotoDeLaEsquina()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || leyendo) return
+        ciclo++
+        val ahora = SystemClock.uptimeMillis()
+        // Cada ~5 segundos, si no hay anuncio, mirar el centro por si sale "¿Sigues viendo?"
+        val buscarPausa = Ajustes.sigueViendo(this) && ciclo % 5 == 0 &&
+            ahora - ultimoAnuncioVisto > 20_000 && ahora - ultimaPausa > 30_000
+        if (buscarPausa) tomarFoto(0.12f, 0.15f, 0.88f, 0.92f) { lineas, _, _ -> revisarPausa(lineas) }
+        else tomarFoto(0.55f, 0.78f, 1f, 1f) { lineas, x0, y0 -> revisarAnuncio(lineas, x0, y0) }
+    }
+
+    private fun revisarPausa(lineas: List<com.google.mlkit.vision.text.Text.Line>) {
+        if (!Detector.esPreguntaSigues(lineas.map { it.text })) return
+        if (Build.VERSION.SDK_INT < 33) return
+        ultimaPausa = SystemClock.uptimeMillis()
+        performGlobalAction(GLOBAL_ACTION_DPAD_CENTER)
+        Ajustes.sumarPausa(this)
+        Registro.anotar(this, "Respondí \"¿Sigues viendo?\"")
+        Aviso.mostrar(this, "Video reanudado")
     }
 
     // ---------- Método 2: foto + lectura de texto ----------
 
-    private fun fotoDeLaEsquina() {
+    private fun tomarFoto(
+        fx0: Float, fy0: Float, fx1: Float, fy1: Float,
+        alLeer: (List<com.google.mlkit.vision.text.Text.Line>, Int, Int) -> Unit
+    ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         leyendo = true
         try {
@@ -120,13 +142,22 @@ class SaltadorService : AccessibilityService() {
                         val hw = Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
                         r.hardwareBuffer.close()
                         if (hw == null) { leyendo = false; return }
-                        // Solo la esquina de abajo a la derecha, donde sale "Saltar"
-                        val x0 = (hw.width * 0.55f).toInt()
-                        val y0 = (hw.height * 0.78f).toInt()
-                        val esquinaHw = Bitmap.createBitmap(hw, x0, y0, hw.width - x0, hw.height - y0)
-                        val esquina = esquinaHw.copy(Bitmap.Config.ARGB_8888, false)
-                        esquinaHw.recycle(); hw.recycle()
-                        leerTexto(esquina, x0, y0)
+                        val x0 = (hw.width * fx0).toInt()
+                        val y0 = (hw.height * fy0).toInt()
+                        val x1 = (hw.width * fx1).toInt()
+                        val y1 = (hw.height * fy1).toInt()
+                        val parteHw = Bitmap.createBitmap(hw, x0, y0, x1 - x0, y1 - y0)
+                        val parte = parteHw.copy(Bitmap.Config.ARGB_8888, false)
+                        parteHw.recycle(); hw.recycle()
+                        lector.process(InputImage.fromBitmap(parte, 0))
+                            .addOnSuccessListener { res ->
+                                val lineas = res.textBlocks.flatMap { it.lines }
+                                if (Ajustes.diagnostico(this@SaltadorService)) {
+                                    lineas.forEach { Registro.verElemento("foto", it.text, false, false) }
+                                }
+                                alLeer(lineas, x0, y0)
+                            }
+                            .addOnCompleteListener { parte.recycle(); leyendo = false }
                     } catch (e: Exception) {
                         leyendo = false
                         Registro.anotarUnaVez(this@SaltadorService, "Error con la foto: ${e.javaClass.simpleName}")
@@ -135,7 +166,8 @@ class SaltadorService : AccessibilityService() {
 
                 override fun onFailure(codigo: Int) {
                     leyendo = false
-                    Registro.anotarUnaVez(this@SaltadorService, "No se pudo tomar la foto (código $codigo)")
+                    // Código 3 = se pidió muy seguido: no es un problema
+                    if (codigo != 3) Registro.anotarUnaVez(this@SaltadorService, "No se pudo tomar la foto (código $codigo)")
                 }
             })
         } catch (e: Exception) {
@@ -144,28 +176,17 @@ class SaltadorService : AccessibilityService() {
         }
     }
 
-    private fun leerTexto(esquina: Bitmap, x0: Int, y0: Int) {
-        lector.process(InputImage.fromBitmap(esquina, 0))
-            .addOnSuccessListener { resultado ->
-                val lineas = resultado.textBlocks.flatMap { it.lines }
-                if (Ajustes.diagnostico(this)) {
-                    lineas.forEach { Registro.verElemento("foto", it.text, clic = false, foco = false) }
-                }
-                var listo: Rect? = null
-                var cuenta = false
-                for (l in lineas) {
-                    when (Detector.estadoSaltar(l.text)) {
-                        Detector.Estado.LISTO -> l.boundingBox?.let { listo = Rect(it).apply { offset(x0, y0) } }
-                        Detector.Estado.CUENTA_REGRESIVA -> cuenta = true
-                        Detector.Estado.NADA -> {}
-                    }
-                }
-                decidir(listo, cuenta)
+    private fun revisarAnuncio(lineas: List<com.google.mlkit.vision.text.Text.Line>, x0: Int, y0: Int) {
+        var listo: Rect? = null
+        var cuenta = false
+        for (l in lineas) {
+            when (Detector.estadoSaltar(l.text)) {
+                Detector.Estado.LISTO -> l.boundingBox?.let { listo = Rect(it).apply { offset(x0, y0) } }
+                Detector.Estado.CUENTA_REGRESIVA -> cuenta = true
+                Detector.Estado.NADA -> {}
             }
-            .addOnCompleteListener {
-                esquina.recycle()
-                leyendo = false
-            }
+        }
+        decidir(listo, cuenta)
     }
 
     /** Decide qué hacer según lo que se leyó en la foto. */
@@ -179,6 +200,7 @@ class SaltadorService : AccessibilityService() {
                 Ajustes.sumarSalto(this)
                 Ajustes.guardarMetodo(this, metodoUsado)
                 Registro.anotar(this, "Anuncio saltado (método: $metodoUsado)")
+                Aviso.mostrar(this, "Anuncio saltado")
             } else if (cuentaRegresiva) {
                 Registro.anotarUnaVez(this, "Vi \"Saltar en...\", esperando")
             }
@@ -255,6 +277,7 @@ class SaltadorService : AccessibilityService() {
             if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 Ajustes.sumarSalto(this)
                 Registro.anotar(this, "Anuncio saltado: \"${textoDe(boton)}\"")
+                Aviso.mostrar(this, "Anuncio saltado")
                 return true
             }
             n = n.parent
