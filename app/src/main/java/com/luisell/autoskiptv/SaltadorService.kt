@@ -124,7 +124,9 @@ class SaltadorService : AccessibilityService() {
         val buscarPausa = Ajustes.sigueViendo(this) && ciclo % 5 == 0 &&
             ahora - ultimoAnuncioVisto > 20_000 && ahora - ultimaPausa > 30_000
         if (buscarPausa) tomarFoto(0.12f, 0.15f, 0.88f, 0.92f) { lineas, _, _ -> revisarPausa(lineas) }
-        else tomarFoto(0.55f, 0.80f, 1f, 1f) { lineas, x0, y0 -> revisarAnuncio(lineas, x0, y0) }
+        // Franja de abajo, desde un cuarto de la pantalla: en algunos anuncios (con código QR
+        // a la derecha) el botón "Saltar" sale más hacia el centro
+        else tomarFoto(0.25f, 0.76f, 1f, 1f) { lineas, x0, y0 -> revisarAnuncio(lineas, x0, y0) }
         return siguiente
     }
 
@@ -161,7 +163,7 @@ class SaltadorService : AccessibilityService() {
                         val copia = parteHw.copy(Bitmap.Config.ARGB_8888, false)
                         parteHw.recycle(); hw.recycle()
                         // Agrandar la esquina al doble: las letras pequeñas se leen mucho mejor
-                        val escala = if (copia.width < 1400) 2 else 1
+                        val escala = if (copia.width < 1600) 2 else 1
                         val parte = if (escala > 1)
                             Bitmap.createScaledBitmap(copia, copia.width * escala, copia.height * escala, true)
                                 .also { copia.recycle() }
