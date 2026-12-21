@@ -15,7 +15,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = buildNumber
-        versionName = "1.2 (build $buildNumber)"
+        versionName = "1.3 (build $buildNumber)"
         // Solo procesadores de TV y celulares reales (muchas TV usan 32 bits): la app pesa menos
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

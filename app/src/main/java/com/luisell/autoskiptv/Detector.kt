@@ -75,4 +75,8 @@ object Detector {
         val boton = lineas.any { it.trim().lowercase(Locale.getDefault()).trimEnd('.', '!') in respuestasSi }
         return pregunta && boton
     }
+
+    /** De "Saltar en 5" saca el 5 (segundos que faltan). */
+    fun segundosCuenta(texto: String): Int? =
+        Regex("(\\d{1,2})").find(texto)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..30 }
 }

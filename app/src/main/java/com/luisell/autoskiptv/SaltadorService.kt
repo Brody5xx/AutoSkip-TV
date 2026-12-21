@@ -46,6 +46,14 @@ class SaltadorService : AccessibilityService() {
     private var metodoUsado = ""
     private var ultimoIntento = 0L
     private var ultimoAnuncioVisto = 0L
+
+    // Para ir más rápido: dónde estaba el botón la última vez y cuándo termina la cuenta regresiva
+    private var zonaBoton: Rect? = null
+    private var fallosZona = 0
+    private var usandoZona = false
+    private var anchoPantalla = 0
+    private var altoPantalla = 0
+    private var momentoListo = 0L
     private var ultimaPausa = 0L
     private var ciclo = 0
 
@@ -105,7 +113,10 @@ class SaltadorService : AccessibilityService() {
         if (!youtubeEnPantalla()) return 2000L
         Registro.ultimaRevision = System.currentTimeMillis()
         val hayAnuncio = ahora - ultimoAnuncioVisto < 20_000
-        val siguiente = if (hayAnuncio) 400L else 800L
+        var siguiente = if (hayAnuncio) 350L else 500L
+        // Si sabemos cuándo termina "Saltar en 5", revisar justo en ese momento
+        val falta = momentoListo - ahora
+        if (falta in 1..siguiente) siguiente = maxOf(falta + 40, 340L)
 
         // Método 1: botones que se pueden leer (YouTube del celular)
         val raiz = rootInActiveWindow
@@ -126,7 +137,24 @@ class SaltadorService : AccessibilityService() {
         if (buscarPausa) tomarFoto(0.12f, 0.15f, 0.88f, 0.92f) { lineas, _, _ -> revisarPausa(lineas) }
         // Franja de abajo, desde un cuarto de la pantalla: en algunos anuncios (con código QR
         // a la derecha) el botón "Saltar" sale más hacia el centro
-        else tomarFoto(0.25f, 0.76f, 1f, 1f) { lineas, x0, y0 -> revisarAnuncio(lineas, x0, y0) }
+        else {
+            val z = zonaBoton
+            if (z != null && anchoPantalla > 0) {
+                // Mirar solo alrededor del botón: la lectura es mucho más rápida
+                val margenX = z.height() * 3
+                val margenY = z.height()
+                usandoZona = true
+                tomarFoto(
+                    ((z.left - margenX).toFloat() / anchoPantalla).coerceIn(0f, 1f),
+                    ((z.top - margenY).toFloat() / altoPantalla).coerceIn(0f, 1f),
+                    ((z.right + margenX).toFloat() / anchoPantalla).coerceIn(0f, 1f),
+                    ((z.bottom + margenY).toFloat() / altoPantalla).coerceIn(0f, 1f)
+                ) { lineas, x0, y0 -> revisarAnuncio(lineas, x0, y0) }
+            } else {
+                usandoZona = false
+                tomarFoto(0.25f, 0.76f, 1f, 1f) { lineas, x0, y0 -> revisarAnuncio(lineas, x0, y0) }
+            }
+        }
         return siguiente
     }
 
@@ -155,10 +183,11 @@ class SaltadorService : AccessibilityService() {
                         val hw = Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
                         r.hardwareBuffer.close()
                         if (hw == null) { leyendo = false; return }
+                        anchoPantalla = hw.width; altoPantalla = hw.height
                         val x0 = (hw.width * fx0).toInt()
                         val y0 = (hw.height * fy0).toInt()
-                        val x1 = (hw.width * fx1).toInt()
-                        val y1 = (hw.height * fy1).toInt()
+                        val x1 = maxOf((hw.width * fx1).toInt(), x0 + 8)
+                        val y1 = maxOf((hw.height * fy1).toInt(), y0 + 8)
                         val parteHw = Bitmap.createBitmap(hw, x0, y0, x1 - x0, y1 - y0)
                         val copia = parteHw.copy(Bitmap.Config.ARGB_8888, false)
                         parteHw.recycle(); hw.recycle()
@@ -199,12 +228,29 @@ class SaltadorService : AccessibilityService() {
     private fun revisarAnuncio(lineas: List<Linea>, x0: Int, y0: Int) {
         var listo: Rect? = null
         var cuenta = false
+        var encontrado: Rect? = null
         for (l in lineas) {
             when (Detector.estadoSaltar(l.text)) {
-                Detector.Estado.LISTO -> l.caja?.let { listo = Rect(it).apply { offset(x0, y0) } }
-                Detector.Estado.CUENTA_REGRESIVA -> cuenta = true
+                Detector.Estado.LISTO -> l.caja?.let {
+                    listo = Rect(it).apply { offset(x0, y0) }
+                    encontrado = listo
+                }
+                Detector.Estado.CUENTA_REGRESIVA -> {
+                    cuenta = true
+                    l.caja?.let { encontrado = Rect(it).apply { offset(x0, y0) } }
+                    // "Saltar en 5": anotar el momento exacto en que se podrá saltar
+                    Detector.segundosCuenta(l.text)?.let { seg ->
+                        momentoListo = SystemClock.uptimeMillis() + seg * 1000L - 150
+                    }
+                }
                 Detector.Estado.NADA -> {}
             }
+        }
+        // Recordar dónde está el botón; si deja de verse 3 veces, volver a mirar toda la franja
+        if (encontrado != null) {
+            zonaBoton = encontrado; fallosZona = 0
+        } else if (usandoZona && ++fallosZona >= 3) {
+            zonaBoton = null; fallosZona = 0
         }
         decidir(listo, cuenta)
     }
@@ -230,7 +276,7 @@ class SaltadorService : AccessibilityService() {
         }
 
         // El botón sigue ahí: esperar un poco entre intentos
-        if (ahora - ultimoIntento < 900) return
+        if (ahora - ultimoIntento < 700) return
         ultimoIntento = ahora
 
         val metodos = ordenMetodos()
