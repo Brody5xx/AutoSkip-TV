@@ -25,7 +25,12 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
  *     y presionarlo (para YouTube de TV, que no deja leer sus botones).
  */
 /** Una línea de texto leída en la foto y dónde está. */
-data class Linea(val text: String, val caja: Rect?)
+data class Linea(
+    val text: String,
+    val caja: Rect?,
+    // Qué tan oscuras son las letras de "Saltar" contra el fondo (alto = activo, bajo = gris/apagado)
+    val contraste: Int? = null
+)
 
 class SaltadorService : AccessibilityService() {
 
@@ -59,6 +64,15 @@ class SaltadorService : AccessibilityService() {
     private var anchoPantalla = 0
     private var altoPantalla = 0
     private var momentoListo = 0L
+    private var restanteVisto: Int? = null
+    private var inicioApagado = 0L
+    private var ultimaPruebaApagado = 0L
+    private var vioApagado = false
+
+    companion object {
+        // Diferencia mínima entre letras y fondo para considerar "Saltar" activo
+        const val UMBRAL_ACTIVO = 150
+    }
     private var ultimaPausa = 0L
     private var ciclo = 0
 
@@ -223,9 +237,17 @@ class SaltadorService : AccessibilityService() {
                                 if (Ajustes.diagnostico(this@SaltadorService)) {
                                     lineas.forEach { Registro.verElemento("foto", it.text, false, false) }
                                 }
-                                alLeer(lineas.map { Linea(it.text, it.boundingBox?.let { b ->
-                                    Rect((b.left / escala).toInt(), (b.top / escala).toInt(),
-                                        (b.right / escala).toInt(), (b.bottom / escala).toInt()) }) }, x0, y0)
+                                fun real(b: Rect) = Rect((b.left / escala).toInt(), (b.top / escala).toInt(),
+                                    (b.right / escala).toInt(), (b.bottom / escala).toInt())
+                                alLeer(lineas.map { l ->
+                                    var contraste: Int? = null
+                                    if (Detector.estadoSaltar(l.text) == Detector.Estado.LISTO) {
+                                        // Medir solo la palabra "Saltar" (no el círculo con el número)
+                                        val palabra = l.elements.firstOrNull { Detector.esPalabraSaltar(it.text) }
+                                        (palabra?.boundingBox ?: l.boundingBox)?.let { contraste = contrasteTexto(parte, it) }
+                                    }
+                                    Linea(l.text, l.boundingBox?.let { real(it) }, contraste)
+                                }, x0, y0)
                             }
                             .addOnCompleteListener {
                                 parte.recycle()
@@ -250,6 +272,30 @@ class SaltadorService : AccessibilityService() {
         }
     }
 
+    /**
+     * Diferencia entre las letras y el fondo del botón (0 a 255).
+     * "Saltar" activo tiene letras casi negras sobre blanco (diferencia grande);
+     * apagado tiene letras grises (diferencia pequeña).
+     */
+    private fun contrasteTexto(bmp: Bitmap, caja: Rect): Int? {
+        val r = Rect(caja)
+        if (!r.intersect(0, 0, bmp.width, bmp.height) || r.width() < 4 || r.height() < 4) return null
+        val px = IntArray(r.width() * r.height())
+        bmp.getPixels(px, 0, r.width(), r.left, r.top, r.width(), r.height())
+        val hist = IntArray(256)
+        for (c in px) {
+            val lum = (((c shr 16) and 0xFF) * 299 + ((c shr 8) and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
+            hist[lum]++
+        }
+        fun percentil(p: Double): Int {
+            val meta = (px.size * p).toInt()
+            var acum = 0
+            for (i in 0..255) { acum += hist[i]; if (acum > meta) return i }
+            return 255
+        }
+        return percentil(0.95) - percentil(0.04)
+    }
+
     private fun revisarAnuncio(lineas: List<Linea>, x0: Int, y0: Int) {
         var listo: Rect? = null
         var cuenta = false
@@ -257,8 +303,28 @@ class SaltadorService : AccessibilityService() {
         for (l in lineas) {
             when (Detector.estadoSaltar(l.text)) {
                 Detector.Estado.LISTO -> l.caja?.let {
-                    listo = Rect(it).apply { offset(x0, y0) }
-                    encontrado = listo
+                    val caja = Rect(it).apply { offset(x0, y0) }
+                    encontrado = caja
+                    val c = l.contraste
+                    val numero = numeroJunto(l, lineas)
+                    val ahoraA = SystemClock.uptimeMillis()
+                    val apagado = c != null && c < UMBRAL_ACTIVO
+                    if (apagado) vioApagado = true
+                    if (apagado && inicioApagado == 0L) inicioApagado = ahoraA
+                    // Seguro por si la medición de color se equivoca: si lleva más de 6 s "apagado",
+                    // probar a presionar de vez en cuando (solo cuenta si de verdad se salta)
+                    val probarIgual = apagado && ahoraA - inicioApagado > 6000 && ahoraA - ultimaPruebaApagado > 3000
+                    if (probarIgual) ultimaPruebaApagado = ahoraA
+                    if (apagado && !probarIgual) {
+                        // Letras grises: el botón todavía está apagado. Esperar a que se active.
+                        cuenta = true
+                        Registro.anotarUnaVez(this, "\"Saltar\" apagado (letras grises), esperando")
+                        numero?.let { n -> if (n in 1..30) momentoListo = SystemClock.uptimeMillis() + n * 1000L - 150 }
+                    } else {
+                        listo = caja
+                        restanteVisto = numero
+                    }
+                    if (Ajustes.diagnostico(this)) Registro.verElemento("botón", "${l.text} (contraste ${c ?: "?"})", false, false)
                 }
                 Detector.Estado.CUENTA_REGRESIVA -> {
                     cuenta = true
@@ -271,6 +337,8 @@ class SaltadorService : AccessibilityService() {
                 Detector.Estado.NADA -> {}
             }
         }
+        if (!vioApagado) inicioApagado = 0L
+        vioApagado = false
         // Recordar dónde está el botón; si deja de verse 3 veces, volver a mirar toda la franja
         if (encontrado != null) {
             zonaBoton = encontrado; fallosZona = 0
@@ -278,6 +346,18 @@ class SaltadorService : AccessibilityService() {
             zonaBoton = null; fallosZona = 0
         }
         decidir(listo, cuenta)
+    }
+
+    /** El número del círculo al lado de "Saltar" (segundos que le quedan al anuncio). */
+    private fun numeroJunto(boton: Linea, todas: List<Linea>): Int? {
+        Regex("(\\d{1,3})").find(boton.text)?.let { return it.groupValues[1].toIntOrNull() }
+        val b = boton.caja ?: return null
+        return todas.firstOrNull { o ->
+            val c = o.caja ?: return@firstOrNull false
+            o !== boton && Regex("^\\s*\\d{1,3}\\+?\\s*$").matches(o.text) &&
+                c.left >= b.left && c.left - b.right < b.height() * 5 &&
+                c.top < b.bottom && c.bottom > b.top
+        }?.let { Regex("(\\d{1,3})").find(it.text)?.groupValues?.get(1)?.toIntOrNull() }
     }
 
     /** Decide qué hacer según lo que se leyó en la foto. */
@@ -289,10 +369,18 @@ class SaltadorService : AccessibilityService() {
             // Ya no está el botón: si lo habíamos presionado, se saltó el anuncio
             // (si ya sale "Saltar en..." del anuncio siguiente, el anterior también se saltó)
             if (intentosEsteAnuncio > 0) {
-                Ajustes.sumarSalto(this)
-                Ajustes.guardarMetodo(this, metodoUsado)
-                Registro.anotar(this, "Anuncio saltado (método: $metodoUsado)")
-                Aviso.mostrar(this, "Anuncio saltado")
+                // Solo cuenta si desapareció enseguida después de presionar
+                // y al anuncio todavía le quedaba tiempo (si no, terminó solo)
+                val rapido = ahora - ultimoIntento < 2200
+                val quedaba = restanteVisto?.let { it > 2 } ?: true
+                if (rapido && quedaba) {
+                    Ajustes.sumarSalto(this)
+                    Ajustes.guardarMetodo(this, metodoUsado)
+                    Registro.anotar(this, "Anuncio saltado (método: $metodoUsado)")
+                    Aviso.mostrar(this, "Anuncio saltado")
+                } else {
+                    Registro.anotar(this, "El anuncio terminó solo (no lo conté)")
+                }
             } else if (cuentaRegresiva) {
                 Registro.anotarUnaVez(this, "Vi \"Saltar en...\", esperando")
             }

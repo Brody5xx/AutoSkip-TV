@@ -79,4 +79,10 @@ object Detector {
     /** De "Saltar en 5" saca el 5 (segundos que faltan). */
     fun segundosCuenta(texto: String): Int? =
         Regex("(\\d{1,2})").find(texto)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..30 }
+
+    /** ¿Esta palabra sola es "Saltar" / "Skip" / "Omitir"...? */
+    fun esPalabraSaltar(palabra: String): Boolean {
+        val w = palabra.lowercase(Locale.ROOT).trim().trim('.', ',', '!', '▶', '|')
+        return palabrasOmitir.any { it == w }
+    }
 }
