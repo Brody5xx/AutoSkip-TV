@@ -8,7 +8,9 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
+import java.util.concurrent.Executors
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -34,6 +36,9 @@ class SaltadorService : AccessibilityService() {
     )
 
     private val manejador = Handler(Looper.getMainLooper())
+    // Las fotos se preparan en un hilo aparte para no trabar la TV
+    private val hiloFotos = Executors.newSingleThreadExecutor()
+    private var duracionUltimaLectura = 0L
     private val lector by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
     private var ultimoEventoYoutube = 0L
@@ -79,6 +84,7 @@ class SaltadorService : AccessibilityService() {
 
     override fun onDestroy() {
         manejador.removeCallbacksAndMessages(null)
+        hiloFotos.shutdownNow()
         Registro.servicioActivo = false
         super.onDestroy()
     }
@@ -93,11 +99,15 @@ class SaltadorService : AccessibilityService() {
         }
     }
 
+    private fun paquetesActivos(): Set<String> =
+        if (Ajustes.kids(this)) paquetesYoutube else paquetesYoutube - "com.google.android.apps.youtube.kids"
+
     private fun youtubeEnPantalla(): Boolean {
+        val vigilar = paquetesActivos()
         val activa = rootInActiveWindow?.packageName?.toString()
-        if (activa != null) return activa in paquetesYoutube
+        if (activa != null) return activa in vigilar
         return try {
-            windows.any { w -> w.isActive && w.root?.packageName?.toString() in paquetesYoutube }
+            windows.any { w -> w.isActive && w.root?.packageName?.toString() in vigilar }
         } catch (_: Exception) { false }
     }
 
@@ -109,11 +119,16 @@ class SaltadorService : AccessibilityService() {
             leyendo = false
             Registro.anotarUnaVez(this, "Una foto se trabó, siguiendo")
         }
-        if (!Ajustes.encendido(this)) return 2000L
-        if (!youtubeEnPantalla()) return 2000L
+        if (!Ajustes.encendido(this)) return 3000L
+        // Pantalla apagada o en reposo: no hacer nada
+        if (getSystemService(PowerManager::class.java)?.isInteractive == false) return 5000L
+        if (!youtubeEnPantalla()) return 2500L
         Registro.ultimaRevision = System.currentTimeMillis()
         val hayAnuncio = ahora - ultimoAnuncioVisto < 20_000
-        var siguiente = if (hayAnuncio) 350L else 500L
+        // Sin anuncio: 1 vez por segundo (suave para la caja). Con anuncio: más rápido.
+        var siguiente = if (hayAnuncio) 400L else 1000L
+        // Si la caja está tardando en leer, darle más descanso
+        if (duracionUltimaLectura > 600) siguiente += duracionUltimaLectura
         // Si sabemos cuándo termina "Saltar en 5", revisar justo en ese momento
         val falta = momentoListo - ahora
         if (falta in 1..siguiente) siguiente = maxOf(falta + 40, 340L)
@@ -132,7 +147,7 @@ class SaltadorService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || leyendo) return siguiente
         ciclo++
         // Cada ~5 segundos, si no hay anuncio, mirar el centro por si sale "¿Sigues viendo?"
-        val buscarPausa = Ajustes.sigueViendo(this) && ciclo % 5 == 0 &&
+        val buscarPausa = Ajustes.sigueViendo(this) && ciclo % 10 == 0 &&
             ahora - ultimoAnuncioVisto > 20_000 && ahora - ultimaPausa > 30_000
         if (buscarPausa) tomarFoto(0.12f, 0.15f, 0.88f, 0.92f) { lineas, _, _ -> revisarPausa(lineas) }
         // Franja de abajo, desde un cuarto de la pantalla: en algunos anuncios (con código QR
@@ -177,7 +192,8 @@ class SaltadorService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         leyendo = true
         try {
-            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+            val inicio = SystemClock.uptimeMillis()
+            takeScreenshot(Display.DEFAULT_DISPLAY, hiloFotos, object : TakeScreenshotCallback {
                 override fun onSuccess(r: ScreenshotResult) {
                     try {
                         val hw = Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
@@ -191,11 +207,15 @@ class SaltadorService : AccessibilityService() {
                         val parteHw = Bitmap.createBitmap(hw, x0, y0, x1 - x0, y1 - y0)
                         val copia = parteHw.copy(Bitmap.Config.ARGB_8888, false)
                         parteHw.recycle(); hw.recycle()
-                        // Agrandar la esquina al doble: las letras pequeñas se leen mucho mejor
-                        val escala = if (copia.width < 1600) 2 else 1
-                        val parte = if (escala > 1)
-                            Bitmap.createScaledBitmap(copia, copia.width * escala, copia.height * escala, true)
-                                .also { copia.recycle() }
+                        // Tamaño ideal para leer: agrandar si es pequeño, achicar si es enorme (TV 4K)
+                        val escala = when {
+                            copia.width < 700 -> 2f
+                            copia.width > 1400 -> 1280f / copia.width
+                            else -> 1f
+                        }
+                        val parte = if (escala != 1f)
+                            Bitmap.createScaledBitmap(copia, (copia.width * escala).toInt(),
+                                (copia.height * escala).toInt(), true).also { copia.recycle() }
                         else copia
                         lector.process(InputImage.fromBitmap(parte, 0))
                             .addOnSuccessListener { res ->
@@ -204,10 +224,15 @@ class SaltadorService : AccessibilityService() {
                                     lineas.forEach { Registro.verElemento("foto", it.text, false, false) }
                                 }
                                 alLeer(lineas.map { Linea(it.text, it.boundingBox?.let { b ->
-                                    Rect(b.left / escala, b.top / escala, b.right / escala, b.bottom / escala) }) }, x0, y0)
+                                    Rect((b.left / escala).toInt(), (b.top / escala).toInt(),
+                                        (b.right / escala).toInt(), (b.bottom / escala).toInt()) }) }, x0, y0)
                             }
-                            .addOnCompleteListener { parte.recycle(); leyendo = false }
-                    } catch (e: Exception) {
+                            .addOnCompleteListener {
+                                parte.recycle()
+                                duracionUltimaLectura = SystemClock.uptimeMillis() - inicio
+                                leyendo = false
+                            }
+                    } catch (e: Throwable) {
                         leyendo = false
                         Registro.anotarUnaVez(this@SaltadorService, "Error con la foto: ${e.javaClass.simpleName}")
                     }

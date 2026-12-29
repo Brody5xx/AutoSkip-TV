@@ -81,13 +81,19 @@ class MainActivity : Activity() {
             Ajustes.ponerSigueViendo(this, !Ajustes.sigueViendo(this))
             Ui.pastilla(pillSigue, Ajustes.sigueViendo(this))
         }
+        val pillKids = findViewById<TextView>(R.id.pillKids)
+        Ui.pastilla(pillKids, Ajustes.kids(this), animar = false)
+        findViewById<View>(R.id.optKids).setOnClickListener {
+            Ajustes.ponerKids(this, !Ajustes.kids(this))
+            Ui.pastilla(pillKids, Ajustes.kids(this))
+        }
         findViewById<View>(R.id.optActualizar).setOnClickListener { tocarActualizar() }
         findViewById<View>(R.id.optAvanzado).setOnClickListener {
             startActivity(Intent(this, AvanzadoActivity::class.java))
         }
 
         Ui.animarFoco(btnPermiso, btnEncender, findViewById(R.id.optAviso), findViewById(R.id.optSigue),
-            findViewById(R.id.optActualizar), findViewById(R.id.optAvanzado))
+            findViewById(R.id.optKids), findViewById(R.id.optActualizar), findViewById(R.id.optAvanzado))
         Ui.entrada(findViewById(R.id.columna1), findViewById(R.id.columna2))
         Ui.pastilla(pillAviso, Ajustes.aviso(this), animar = false)
         Ui.pastilla(pillSigue, Ajustes.sigueViendo(this), animar = false)

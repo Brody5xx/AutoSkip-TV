@@ -175,6 +175,14 @@
                 <TextView android:id="@+id/pillSigue" style="@style/Pastilla" />
             </LinearLayout>
 
+            <LinearLayout android:id="@+id/optKids" style="@style/Opcion">
+                <LinearLayout style="@style/OpcionTextos">
+                    <TextView style="@style/OpcionTitulo" android:text="También en YouTube Kids" />
+                    <TextView style="@style/OpcionSub" android:text="Saltar anuncios en la app de YouTube Kids" />
+                </LinearLayout>
+                <TextView android:id="@+id/pillKids" style="@style/Pastilla" />
+            </LinearLayout>
+
             <LinearLayout android:id="@+id/optActualizar" style="@style/Opcion">
                 <LinearLayout style="@style/OpcionTextos">
                     <TextView android:id="@+id/tituloActualizar" style="@style/OpcionTitulo" android:text="Buscar actualización" />
