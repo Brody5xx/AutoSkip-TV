@@ -53,6 +53,13 @@
                         android:layout_height="wrap_content"
                         android:textColor="@color/texto2"
                         android:textSize="13sp" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/desarrollador"
+                        android:textColor="@color/texto2"
+                        android:textSize="13sp" />
                 </LinearLayout>
             </LinearLayout>
 

@@ -53,7 +53,8 @@ class AvanzadoActivity : Activity() {
         }
 
         findViewById<TextView>(R.id.ayuda).text =
-            "Android ${Build.VERSION.RELEASE}\n\n" +
+            getString(R.string.desarrollador) + "\n" +
+                "Android ${Build.VERSION.RELEASE}\n\n" +
                 "Si AutoSkip TV no aparece en Accesibilidad, actívalo desde la laptop con ADB:\n" +
                 "adb shell settings put secure enabled_accessibility_services " +
                 "com.luisell.autoskiptv/com.luisell.autoskiptv.SaltadorService\n" +
